@@ -1,0 +1,69 @@
+name: Publicar Recordat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Verificar SDK
+        run: |
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]; then
+            sdkmanager "platforms;android-35"
+          fi
+      - name: Compilar y firmar APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RECORDAT_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.RECORDAT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RECORDAT_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RECORDAT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in KEYSTORE_BASE64 KS_PASS KEY_ALIAS KEY_PASS; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Falta configurar el secreto para $var"
+              exit 1
+            fi
+          done
+          umask 077
+          ks="$RUNNER_TEMP/recordat.jks"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ks"
+          gradle :app:assembleRelease --no-daemon --stacktrace
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$tools/apksigner" ]; then
+            sdkmanager "build-tools;35.0.0"
+          fi
+          "$tools/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out "$RUNNER_TEMP/Recordat.apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/Recordat.apk"
+      - name: Crear borrador de release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -nE "s/.*versionName '([^']+)'.*/\1/p" app/build.gradle)
+          code=$(sed -nE 's/.*versionCode ([0-9]+).*/\1/p' app/build.gradle)
+          test -n "$version"
+          test -n "$code"
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::La version ya existe; incrementa versionName y versionCode"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/Recordat.apk" "$RUNNER_TEMP/Recordat-$tag.apk"
+          gh release create "$tag" "$RUNNER_TEMP/Recordat-$tag.apk" --target "$GITHUB_SHA" --title "Recordat $version" --notes "Version $version (codigo $code). Verificar compatibilidad de firma antes de instalar." --draft
