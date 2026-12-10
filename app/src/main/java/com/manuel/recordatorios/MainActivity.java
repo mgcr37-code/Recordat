@@ -20,7 +20,7 @@ public class MainActivity extends Activity {
     private static final int SPEECH=42;
     @Override public void onCreate(Bundle state) { super.onCreate(state); store=new Store(this); Scheduler.channel(this); showHome(); if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1); }
     private TextView label(String s,int size) { TextView v=new TextView(this); v.setText(s); v.setTextSize(size); v.setTextColor(Color.rgb(28,35,47)); v.setPadding(12,12,12,12); return v; }
-    private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setPadding(18,18,18,18); l.setBackgroundColor(Color.rgb(248,249,252)); return l; }
+    private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(18,18,18,18); l.setBackgroundColor(Color.rgb(248,249,252)); return l; }
     private Button button(String text,Runnable click) { Button b=new Button(this); b.setText(text); b.setAllCaps(false); b.setOnClickListener(v->click.run()); return b; }
     private void showHome() {
         LinearLayout root=column(); root.addView(label("Recordatorios",28)); root.addView(button("+ Crear recordatorio",()->editor(null)));
