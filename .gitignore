@@ -5,3 +5,11 @@ local.properties
 *.keystore
 keystore.properties
 .env
+*.p12
+*.pfx
+*.pem
+*.key
+*.base64
+*.b64
+.tools/
+__pycache__/

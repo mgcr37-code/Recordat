@@ -1,7 +1,15 @@
 plugins { id 'com.android.application' }
+def appVersion = new Properties()
+rootProject.file('version.properties').withInputStream { appVersion.load(it) }
 android {
     namespace 'com.manuel.recordatorios'
     compileSdk 35
-    defaultConfig { applicationId 'com.manuel.recordatorios'; minSdk 26; targetSdk 35; versionCode 1; versionName '1.0' }
+    defaultConfig {
+        applicationId 'com.manuel.recordatorios'
+        minSdk 26
+        targetSdk 35
+        versionCode appVersion.getProperty('versionCode').toInteger()
+        versionName appVersion.getProperty('versionName')
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
