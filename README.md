@@ -18,4 +18,4 @@ El dictado depende del servicio de voz instalado en Android y puede necesitar co
 
 ## Compilar sin Android Studio mediante GitHub Actions
 
-Sube el **contenido de esta carpeta** (incluida `.github/workflows/apk.yml`) a un repositorio privado de GitHub. Abre **Actions → Generar APK → Run workflow**. Cuando termine, abre esa ejecución y descarga el artefacto **Recordatorios-APK**. El APK de depuración está firmado con una clave temporal de GitHub Actions: si recompilas en otra ejecución, posiblemente debas desinstalar la versión anterior antes de instalar la nueva (eso borra los recordatorios locales). Para conservar datos entre actualizaciones se requiere firmar siempre con la misma clave propia.
+Abre **Actions → Generar APK → Run workflow**. Cuando termine, descarga el artefacto **Recordat-debug-** seguido del commit. Es un APK de prueba con firma temporal. Para distribución y futuras actualizaciones, utiliza **Publicar Recordat**, que firma con la clave permanente y crea un borrador. La preparación de la clave y los secretos, las versiones y las verificaciones están en [RELEASE.md](RELEASE.md).
