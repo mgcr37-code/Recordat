@@ -195,8 +195,9 @@ public final class UiSmokeTest extends Instrumentation {
     }
 
     private void capture(String name) throws IOException {
+        shell("am force-stop com.google.android.apps.nexuslauncher");
         waitForIdleSync();
-        SystemClock.sleep(350);
+        SystemClock.sleep(4000);
         Bitmap screenshot = getUiAutomation().takeScreenshot();
         require(screenshot != null, "Screenshot unavailable");
         File directory = new File(getTargetContext().getExternalFilesDir(null), "ui-previews");
