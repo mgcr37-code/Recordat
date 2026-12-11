@@ -28,6 +28,8 @@ public class MainActivity extends Activity {
     private Runnable updateEditorWhen;
     private boolean showingDone = false, editing = false;
     private static final int SPEECH = 42;
+    private int calendarMode = 0;
+    private LocalDate selectedDay = LocalDate.now();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -37,6 +39,8 @@ public class MainActivity extends Activity {
         showHome();
         if (state != null) {
             showingDone = state.getBoolean("showingDone");
+            calendarMode = state.getInt("calendarMode");
+            selectedDay = LocalDate.parse(state.getString("selectedDay", LocalDate.now().toString()));
             if (state.getBoolean("editing")) {
                 long id = state.getLong("editorId");
                 editor(id == 0 ? null : store.get(id));
@@ -55,6 +59,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putInt("calendarMode", calendarMode);
+        state.putString("selectedDay", selectedDay.toString());
         state.putBoolean("showingDone", showingDone);
         state.putBoolean("editing", editing);
         if (editing && draft != null) {
@@ -84,12 +90,12 @@ public class MainActivity extends Activity {
         brand.addView(ui.text(java.time.LocalDate.now().format(
                 java.time.format.DateTimeFormatter.ofPattern("d MMM", new Locale("es"))), 13, ui.muted, false));
         root.addView(brand);
-        ui.gap(root, 26);
-        root.addView(ui.text("Lo que viene", 32, ui.ink, true));
+        ui.gap(root, 14);
+        root.addView(ui.text("Tu agenda", 26, ui.ink, true));
         ui.gap(root, 8);
         summary = ui.text("", 15, ui.muted, false);
         root.addView(summary);
-        ui.gap(root, 24);
+        ui.gap(root, 14);
 
         LinearLayout tabs = ui.row();
         tabs.setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5));
@@ -99,7 +105,20 @@ public class MainActivity extends Activity {
         tabs.addView(pendingTab, new LinearLayout.LayoutParams(0, -2, 1));
         tabs.addView(doneTab, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(tabs);
-        ui.gap(root, 18);
+        ui.gap(root, 10);
+        LinearLayout views = ui.row();
+        String[] viewNames = {"Agenda", "Día", "Semana", "Mes"};
+        for (int k=0;k<viewNames.length;k++) {
+            final int mode=k;
+            TextView choice=ui.text(viewNames[k], 13, calendarMode==k?ui.accent:ui.muted, true);
+            choice.setGravity(Gravity.CENTER); choice.setMinHeight(ui.dp(48));
+            ui.touch(choice, calendarMode==k?ui.tint:ui.background, 12);
+            choice.setSelected(calendarMode==k);
+            choice.setOnClickListener(v->{calendarMode=mode; showHome();});
+            views.addView(choice,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        root.addView(views);
+        ui.gap(root, 10);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -141,12 +160,15 @@ public class MainActivity extends Activity {
             tab.setTextColor(selected ? ui.accent : ui.muted);
             ui.touch(tab, selected ? ui.surface : ui.line, 12);
         }
+        if (calendarMode != 0) new CalendarPanel(this, ui, selectedDay, calendarMode, items, showingDone,
+                day -> { selectedDay=day; refresh(); }).render(list);
         String previousGroup = "";
         int visible = 0;
         for (Store.Item item : items) {
             if (item.done != showingDone) continue;
+            if(calendarMode!=0 && !Instant.ofEpochMilli(item.whenMs).atZone(ZoneId.systemDefault()).toLocalDate().equals(selectedDay)) continue;
             visible++;
-            String group = showingDone ? "REALIZADOS" : dayGroup(item.whenMs);
+            String group = dayGroup(item.whenMs);
             if (!group.equals(previousGroup)) {
                 if (visible > 1) ui.gap(list, 12);
                 TextView heading = ui.text(group, 11, ui.muted, true);
@@ -156,7 +178,7 @@ public class MainActivity extends Activity {
                 previousGroup = group;
             }
             reminderCard(item);
-            ui.gap(list, 12);
+            ui.gap(list, 6);
         }
         if (visible == 0) {
             LinearLayout empty = ui.column();
@@ -184,34 +206,31 @@ public class MainActivity extends Activity {
     private String dayGroup(long when) {
         java.time.LocalDate date = Instant.ofEpochMilli(when).atZone(ZoneId.systemDefault()).toLocalDate();
         java.time.LocalDate today = java.time.LocalDate.now();
-        if (date.isBefore(today)) return "ANTERIORES";
+        if (date.isBefore(today)) return date.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM",new Locale("es"))).toUpperCase(new Locale("es"));
         if (date.equals(today)) return "HOY";
         if (date.equals(today.plusDays(1))) return "MAÑANA";
-        return "MÁS ADELANTE";
+        return date.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM",new Locale("es"))).toUpperCase(new Locale("es"));
     }
 
     private void reminderCard(Store.Item item) {
-        LinearLayout card = ui.card();
-        LinearLayout top = ui.row();
-        TextView status = ui.text(item.done ? "REALIZADO" : item.whenMs < System.currentTimeMillis() ? "HORA PASADA" : "PROGRAMADO", 10,
-                item.done ? ui.success : ui.accent, true);
-        status.setLetterSpacing(0.06f);
-        top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        top.addView(ui.icon(item.done ? "check" : "clock", item.done ? ui.success : ui.accent, 18));
-        card.addView(top);
-        ui.gap(card, 12);
-        TextView title = ui.text(item.title, 19, item.done ? ui.muted : ui.ink, true);
-        if (item.done) title.setPaintFlags(title.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
-        card.addView(title);
-        ui.gap(card, 12);
-        card.addView(ui.text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(item.whenMs)), 14, ui.muted, false));
-        ui.gap(card, 5);
-        card.addView(ui.text(repeatName(item.repeat) + " · " + noticeSummary(item.offsets), 12, ui.muted, false));
-        ui.gap(card, 16);
-        Button edit = ui.button("Ver y editar", false, () -> editor(item));
-        edit.setTextSize(14);
-        card.addView(edit, new LinearLayout.LayoutParams(-1, -2));
-        list.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(12),ui.dp(12),ui.dp(12),ui.dp(12));
+        ui.touch(row,ui.surface,14);
+        row.setMinimumHeight(ui.dp(72));
+        TextView hour=ui.text(java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(
+                Instant.ofEpochMilli(item.whenMs).atZone(ZoneId.systemDefault())),16,ui.accent,true);
+        row.addView(hour,new LinearLayout.LayoutParams(ui.dp(58),-2));
+        LinearLayout words=ui.column();
+        TextView title=ui.text(item.title,16,item.done?ui.muted:ui.ink,true);
+        title.setMaxLines(2); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if(item.done)title.setPaintFlags(title.getPaintFlags()|android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        words.addView(title); ui.gap(words,4);
+        words.addView(ui.text(repeatName(item.repeat)+" · "+noticeSummary(item.offsets),12,ui.muted,false));
+        row.addView(words,new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(ui.icon(item.done?"check":"clock",item.done?ui.success:ui.muted,18));
+        row.setContentDescription("Editar: "+item.title);
+        row.setFocusable(true); row.setOnClickListener(v->editor(item));
+        list.addView(row,new LinearLayout.LayoutParams(-1,-2));
     }
 
     private String noticeSummary(String offsets) {

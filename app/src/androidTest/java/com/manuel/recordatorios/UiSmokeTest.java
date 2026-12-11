@@ -97,6 +97,14 @@ public final class UiSmokeTest extends Instrumentation {
         store.save(new Store.Item(0, "Regar las plantas", today - 86400000, "1", "weekly", true));
         launch();
         capture("02-home-light.png");
+        click("Día");
+        require(text("Recordatorios del día seleccionado") != null, "Day view missing");
+        capture("06-day.png");
+        click("Semana");
+        capture("07-week.png");
+        click("Mes");
+        capture("08-month.png");
+        click("Agenda");
         click("Ver y editar");
         capture("03-editor-light.png");
         runOnMainSync(() -> activity.finish());
@@ -156,6 +164,8 @@ public final class UiSmokeTest extends Instrumentation {
     }
 
     private View find(View view, String value, boolean description) {
+        if ("Ver y editar".equals(value) && view.getContentDescription()!=null
+                && view.getContentDescription().toString().startsWith("Editar: ")) return view;
         if (description ? value.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()) :
                 view instanceof TextView && value.contentEquals(((TextView)view).getText())) return view;
         if (view instanceof ViewGroup) {
