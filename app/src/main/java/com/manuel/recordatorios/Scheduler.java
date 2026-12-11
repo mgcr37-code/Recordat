@@ -11,7 +11,7 @@ final class Scheduler {
     static void channel(Context c) { NotificationManager nm=c.getSystemService(NotificationManager.class); nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Avisos de recordatorios",NotificationManager.IMPORTANCE_HIGH)); }
     static PendingIntent pending(Context c,long id,int slot) { Intent i=new Intent(c,AlarmReceiver.class).putExtra("id",id).putExtra("slot",slot); return PendingIntent.getBroadcast(c,request(id,slot),i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE); }
     static int request(long id,int slot) { return (int)((id*7+slot)&0x7fffffff); }
-    static void cancel(Context c,long id) { AlarmManager am=c.getSystemService(AlarmManager.class); for(int slot=0;slot<5;slot++) am.cancel(pending(c,id,slot)); }
+    static void cancel(Context c,long id) { AlarmManager am=c.getSystemService(AlarmManager.class); for(int slot=0;slot<=5;slot++) am.cancel(pending(c,id,slot)); }
     static void schedule(Context c,Store.Item item) {
         cancel(c,item.id); if(item.done)return;
         AlarmManager am=c.getSystemService(AlarmManager.class);

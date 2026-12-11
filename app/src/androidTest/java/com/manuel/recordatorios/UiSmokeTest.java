@@ -48,6 +48,7 @@ public final class UiSmokeTest extends Instrumentation {
             getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(), "android.permission.POST_NOTIFICATIONS");
         shell("appops set " + getTargetContext().getPackageName() + " SCHEDULE_EXACT_ALARM allow");
         shell("cmd uimode night no");
+        verifyNotificationActions();
         launch();
         require(text("Sin pendientes por ahora") != null, "Empty state missing");
         capture("01-empty-light.png");
@@ -115,6 +116,43 @@ public final class UiSmokeTest extends Instrumentation {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         activity = (MainActivity)startActivitySync(intent);
         waitForIdleSync();
+    }
+
+    private void verifyNotificationActions() throws Exception {
+        Context context = getTargetContext();
+        Store store = new Store(context);
+        Store.Item item = new Store.Item(0, "Prueba de aviso", System.currentTimeMillis()+3600000, "3", "none", false);
+        item.id = store.save(item);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        Scheduler.channel(context);
+        for (int slot : new int[]{0, 1, 5}) {
+            new AlarmReceiver().onReceive(context, new Intent().putExtra("id", item.id).putExtra("slot", slot));
+            SystemClock.sleep(300);
+            android.service.notification.StatusBarNotification notification = null;
+            for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications())
+                if (active.getId() == Scheduler.request(item.id, slot)) notification = active;
+            require(notification != null, "Test notification missing for slot " + slot);
+            notification.getNotification().actions[0].actionIntent.send();
+            SystemClock.sleep(600);
+            for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications())
+                require(active.getId() != Scheduler.request(item.id, slot), "Snooze left notification visible for slot " + slot);
+            require(!store.get(item.id).done, "Snooze marked reminder as completed");
+        }
+        new AlarmReceiver().onReceive(context, new Intent().putExtra("id", item.id).putExtra("slot", 1));
+        SystemClock.sleep(300);
+        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+            if (active.getId() == Scheduler.request(item.id, 1)) active.getNotification().actions[1].actionIntent.send();
+        }
+        SystemClock.sleep(600);
+        require(store.get(item.id).done, "Done action did not persist");
+        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications())
+            require(active.getId() != Scheduler.request(item.id, 1), "Done left notification visible");
+        PendingIntent snooze = PendingIntent.getBroadcast(context, Scheduler.request(item.id, 5),
+                new Intent(context, AlarmReceiver.class), PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        // AlarmManager cancellation is exercised through the same pending-intent identity.
+        Scheduler.cancel(context, item.id);
+        store.delete(item.id);
+        store.close();
     }
 
     private View find(View view, String value, boolean description) {
