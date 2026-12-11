@@ -397,7 +397,7 @@ public class MainActivity extends Activity {
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     private static class Parsed { String title; long when; int confidence,offset=-1; Parsed(String t,long w,int c){title=t;when=w;confidence=c;} }
     private Parsed parse(String input) {
-        String s=input.toLowerCase(Locale.ROOT); ZonedDateTime now=ZonedDateTime.now(); ZonedDateTime at=now.plusDays(1).withHour(9).withMinute(0).withSecond(0).withNano(0); int confidence=0;
+        String s=input.toLowerCase(Locale.ROOT); ZonedDateTime now=ZonedDateTime.now(); ZonedDateTime at=now.plusMinutes(5).withSecond(0).withNano(0); if(!at.toLocalDate().equals(now.toLocalDate()))at=now.withHour(23).withMinute(59).withSecond(0).withNano(0); int confidence=0;
         if(s.contains("pasado mañana")||s.contains("pasado manana")){at=now.plusDays(2);confidence++;}else if(s.contains("mañana")||s.contains("manana")){at=now.plusDays(1);confidence++;}else if(s.contains("hoy")){at=now;confidence++;}
         Matcher d=Pattern.compile("\\b(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{2,4}))?\\b").matcher(s);
         if(d.find())try{int year=d.group(3)==null?now.getYear():Integer.parseInt(d.group(3));if(year<100)year+=2000;at=at.withYear(year).withMonth(Integer.parseInt(d.group(2))).withDayOfMonth(Integer.parseInt(d.group(1)));confidence++;}catch(Exception ignored){}
