@@ -1,0 +1,173 @@
+package com.manuel.recordatorios;
+
+import android.app.*;
+import android.content.*;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.time.*;
+import java.util.*;
+
+/** Exercises the actual native screens on a disposable emulator, without test dependencies. */
+public final class UiSmokeTest extends Instrumentation {
+    private MainActivity activity;
+
+    @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
+
+    @Override public void onStart() {
+        Bundle status = new Bundle();
+        status.putString("class", getClass().getName());
+        status.putString("test", "reminderFlowAndAppearance");
+        status.putInt("numtests", 1);
+        status.putInt("current", 1);
+        sendStatus(1, status);
+        try {
+            exercise();
+            status.putString("stream", ".");
+            sendStatus(0, status);
+            Bundle result = new Bundle();
+            result.putString("stream", "\nOK (1 test)\n");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable failure) {
+            StringWriter trace = new StringWriter();
+            failure.printStackTrace(new PrintWriter(trace));
+            status.putString("stack", trace.toString());
+            status.putString("stream", trace.toString());
+            sendStatus(-2, status);
+            finish(Activity.RESULT_CANCELED, status);
+        }
+    }
+
+    private void exercise() throws Exception {
+        // Only this emulator's disposable application data is used.
+        getTargetContext().deleteDatabase("reminders.db");
+        if (Build.VERSION.SDK_INT >= 33)
+            getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(), "android.permission.POST_NOTIFICATIONS");
+        shell("appops set " + getTargetContext().getPackageName() + " SCHEDULE_EXACT_ALARM allow");
+        shell("cmd uimode night no");
+        launch();
+        require(text("Sin pendientes por ahora") != null, "Empty state missing");
+        capture("01-empty-light.png");
+
+        click("+  Nuevo recordatorio");
+        click("Guardar recordatorio");
+        require(new Store(getTargetContext()).all().isEmpty(), "Empty reminder was saved");
+        runOnMainSync(() -> {
+            EditText input = (EditText)find(activity.getWindow().getDecorView(), "Texto del recordatorio", true);
+            input.setText("Prueba de actualización");
+        });
+        click("Guardar recordatorio");
+        Store store = new Store(getTargetContext());
+        require(store.all().size() == 1, "Create failed");
+        long id = store.all().get(0).id;
+        click("Ver y editar");
+        require(text("Editar recordatorio") != null, "Editor missing");
+        // Rotate/recreate while editing: the title and chosen schedule must survive.
+        ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
+        runOnMainSync(() -> activity.recreate());
+        Activity recreated = waitForMonitorWithTimeout(monitor, 10000);
+        removeMonitor(monitor);
+        require(recreated instanceof MainActivity, "Activity did not recreate");
+        activity = (MainActivity)recreated;
+        waitForIdleSync();
+        require(text("Prueba de actualización") != null, "Draft was lost on recreation");
+        runOnMainSync(() -> ((EditText)find(activity.getWindow().getDecorView(), "Texto del recordatorio", true)).setText("Prueba editada"));
+        click("Guardar recordatorio");
+        require("Prueba editada".equals(store.get(id).title), "Edit was not saved");
+        click("Ver y editar");
+        click("Marcar como realizado");
+        require(store.get(id).done, "Completion was not saved");
+        require(text("Prueba editada") != null, "Completed reminder missing from selected tab");
+        click("Ver y editar");
+        click("Reactivar recordatorio");
+        require(!store.get(id).done, "Reactivation failed");
+        runOnMainSync(() -> activity.finish());
+        waitForIdleSync();
+        store.delete(id);
+
+        long today = ZonedDateTime.now().plusHours(1).toInstant().toEpochMilli();
+        long tomorrow = ZonedDateTime.now().plusDays(1).withHour(9).withMinute(0).toInstant().toEpochMilli();
+        store.save(new Store.Item(0, "Llamar a mamá", today, "3", "none", false));
+        store.save(new Store.Item(0, "Tomar la vitamina", tomorrow, "1", "daily", false));
+        store.save(new Store.Item(0, "Revisar la cita del dentista", tomorrow + 3600000, "5", "none", false));
+        store.save(new Store.Item(0, "Regar las plantas", today - 86400000, "1", "weekly", true));
+        launch();
+        capture("02-home-light.png");
+        click("Ver y editar");
+        capture("03-editor-light.png");
+        runOnMainSync(() -> activity.finish());
+        waitForIdleSync();
+        shell("cmd uimode night yes");
+        launch();
+        require((activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES, "Night theme was not enabled");
+        capture("04-home-dark.png");
+        click("Ver y editar");
+        capture("05-editor-dark.png");
+        store.close();
+    }
+
+    private void launch() {
+        Intent intent = new Intent(getTargetContext(), MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity = (MainActivity)startActivitySync(intent);
+        waitForIdleSync();
+    }
+
+    private View find(View view, String value, boolean description) {
+        if (description ? value.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()) :
+                view instanceof TextView && value.contentEquals(((TextView)view).getText())) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup)view;
+            for (int k = 0; k < group.getChildCount(); k++) {
+                View found = find(group.getChildAt(k), value, description);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private View text(String value) {
+        final View[] result = new View[1];
+        runOnMainSync(() -> result[0] = find(activity.getWindow().getDecorView(), value, false));
+        return result[0];
+    }
+
+    private void click(String value) {
+        waitForIdleSync();
+        runOnMainSync(() -> {
+            View view = find(activity.getWindow().getDecorView(), value, false);
+            require(view != null, "Missing control: " + value);
+            view.performClick();
+        });
+        waitForIdleSync();
+    }
+
+    private void capture(String name) throws IOException {
+        waitForIdleSync();
+        SystemClock.sleep(350);
+        Bitmap screenshot = getUiAutomation().takeScreenshot();
+        require(screenshot != null, "Screenshot unavailable");
+        File directory = new File(getTargetContext().getExternalFilesDir(null), "ui-previews");
+        require(directory.isDirectory() || directory.mkdirs(), "Cannot create screenshot directory");
+        try (FileOutputStream stream = new FileOutputStream(new File(directory, name))) {
+            screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream);
+        }
+        screenshot.recycle();
+    }
+
+    private void shell(String command) throws IOException {
+        try (ParcelFileDescriptor descriptor = getUiAutomation().executeShellCommand(command);
+                InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
+            byte[] buffer = new byte[1024];
+            while (input.read(buffer) != -1) { /* Wait for command completion. */ }
+        }
+    }
+
+    private void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

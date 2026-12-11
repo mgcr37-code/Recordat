@@ -16,53 +16,381 @@ import java.util.*;
 import java.util.regex.*;
 
 public class MainActivity extends Activity {
-    private Store store; private LinearLayout list; private EditText draft;
-    private static final int SPEECH=42;
-    @Override public void onCreate(Bundle state) { super.onCreate(state); store=new Store(this); Scheduler.channel(this); showHome(); if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1); }
-    private TextView label(String s,int size) { TextView v=new TextView(this); v.setText(s); v.setTextSize(size); v.setTextColor(Color.rgb(28,35,47)); v.setPadding(12,12,12,12); return v; }
-    private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(18,18,18,18); l.setBackgroundColor(Color.rgb(248,249,252)); return l; }
-    private Button button(String text,Runnable click) { Button b=new Button(this); b.setText(text); b.setAllCaps(false); b.setOnClickListener(v->click.run()); return b; }
+    private Store store;
+    private Ui ui;
+    private LinearLayout list;
+    private EditText draft;
+    private TextView pendingTab, doneTab, summary;
+    private Store.Item editorItem;
+    private Calendar editorWhen;
+    private CheckBox[] editorChecks;
+    private Spinner editorRepeat;
+    private Runnable updateEditorWhen;
+    private boolean showingDone = false, editing = false;
+    private static final int SPEECH = 42;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        store = new Store(this);
+        ui = new Ui(this);
+        Scheduler.channel(this);
+        showHome();
+        if (state != null) {
+            showingDone = state.getBoolean("showingDone");
+            if (state.getBoolean("editing")) {
+                long id = state.getLong("editorId");
+                editor(id == 0 ? null : store.get(id));
+                draft.setText(state.getString("draft", ""));
+                editorWhen.setTimeInMillis(state.getLong("when"));
+                updateEditorWhen.run();
+                int mask = state.getInt("offsets");
+                for (int k = 0; k < editorChecks.length; k++) editorChecks[k].setChecked((mask & (1 << k)) != 0);
+                editorRepeat.setSelection(state.getInt("repeat"));
+            } else refresh();
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("showingDone", showingDone);
+        state.putBoolean("editing", editing);
+        if (editing && draft != null) {
+            state.putLong("editorId", editorItem == null ? 0 : editorItem.id);
+            state.putString("draft", draft.getText().toString());
+            state.putLong("when", editorWhen.getTimeInMillis());
+            int mask = 0;
+            for (int k = 0; k < editorChecks.length; k++) if (editorChecks[k].isChecked()) mask |= 1 << k;
+            state.putInt("offsets", mask);
+            state.putInt("repeat", editorRepeat.getSelectedItemPosition());
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (list != null && !editing) refresh();
+    }
+
     private void showHome() {
-        LinearLayout root=column(); root.addView(label("Recordatorios",28)); root.addView(button("+ Crear recordatorio",()->editor(null)));
-        ScrollView scroll=new ScrollView(this); list=column(); scroll.addView(list); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); setContentView(root); refresh();
+        editing = false;
+        draft = null;
+        LinearLayout root = ui.column();
+        LinearLayout brand = ui.row();
+        brand.addView(ui.icon("bell", ui.accent, 24));
+        TextView wordmark = ui.text("  Recordat", 19, ui.ink, true);
+        brand.addView(wordmark, new LinearLayout.LayoutParams(0, -2, 1));
+        brand.addView(ui.text(java.time.LocalDate.now().format(
+                java.time.format.DateTimeFormatter.ofPattern("d MMM", new Locale("es"))), 13, ui.muted, false));
+        root.addView(brand);
+        ui.gap(root, 26);
+        root.addView(ui.text("Lo que viene", 32, ui.ink, true));
+        ui.gap(root, 8);
+        summary = ui.text("", 15, ui.muted, false);
+        root.addView(summary);
+        ui.gap(root, 24);
+
+        LinearLayout tabs = ui.row();
+        tabs.setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5));
+        tabs.setBackground(ui.shape(ui.line, 17, false));
+        pendingTab = tab("Pendientes", false);
+        doneTab = tab("Realizados", true);
+        tabs.addView(pendingTab, new LinearLayout.LayoutParams(0, -2, 1));
+        tabs.addView(doneTab, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(tabs);
+        ui.gap(root, 18);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        list = ui.column();
+        list.setPadding(0, 0, 0, ui.dp(8));
+        scroll.addView(list);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        ui.gap(root, 10);
+        root.addView(ui.button("+  Nuevo recordatorio", true, () -> editor(null)),
+                new LinearLayout.LayoutParams(-1, -2));
+        ui.screen(root);
+        refresh();
     }
+
+    private TextView tab(String title, boolean done) {
+        TextView tab = ui.text(title, 14, ui.muted, true);
+        tab.setGravity(Gravity.CENTER);
+        tab.setMinHeight(ui.dp(48));
+        tab.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12));
+        tab.setFocusable(true);
+        tab.setOnClickListener(v -> { showingDone = done; refresh(); });
+        return tab;
+    }
+
     private void refresh() {
-        list.removeAllViews(); List<Store.Item> items=store.all(); if(items.isEmpty())list.addView(label("Todavía no hay recordatorios.",18));
-        for(Store.Item item:items) {
-            LinearLayout row=column(); row.setBackgroundColor(Color.WHITE);
-            row.addView(label((item.done?"✓  ":"●  ")+item.title,19));
-            row.addView(label(DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(item.whenMs))+" · "+repeatName(item.repeat)+(item.done?" · Realizado":""),14));
-            row.addView(button("Editar",()->editor(item)));
-            list.addView(row); View spacer=new View(this); list.addView(spacer,new LinearLayout.LayoutParams(1,10));
+        list.removeAllViews();
+        List<Store.Item> items = store.all();
+        int pending = 0, completed = 0;
+        for (Store.Item item : items) { if (item.done) completed++; else pending++; }
+        summary.setText(pending == 0 ? "Tus próximos planes empiezan aquí." :
+                pending == 1 ? "Tienes un recordatorio pendiente." : "Tienes " + pending + " recordatorios pendientes.");
+        pendingTab.setText("Pendientes · " + pending);
+        doneTab.setText("Realizados · " + completed);
+        for (TextView tab : new TextView[]{pendingTab, doneTab}) {
+            boolean selected = tab == (showingDone ? doneTab : pendingTab);
+            tab.setSelected(selected);
+            tab.setTextColor(selected ? ui.accent : ui.muted);
+            ui.touch(tab, selected ? ui.surface : ui.line, 12);
+        }
+        String previousGroup = "";
+        int visible = 0;
+        for (Store.Item item : items) {
+            if (item.done != showingDone) continue;
+            visible++;
+            String group = showingDone ? "REALIZADOS" : dayGroup(item.whenMs);
+            if (!group.equals(previousGroup)) {
+                if (visible > 1) ui.gap(list, 12);
+                TextView heading = ui.text(group, 11, ui.muted, true);
+                heading.setLetterSpacing(0.09f);
+                list.addView(heading);
+                ui.gap(list, 10);
+                previousGroup = group;
+            }
+            reminderCard(item);
+            ui.gap(list, 12);
+        }
+        if (visible == 0) {
+            LinearLayout empty = ui.column();
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(ui.dp(20), ui.dp(32), ui.dp(20), ui.dp(32));
+            LinearLayout symbol = ui.row();
+            symbol.setGravity(Gravity.CENTER);
+            symbol.setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(20));
+            symbol.setBackground(ui.shape(ui.tint, 28, false));
+            symbol.addView(ui.icon(showingDone ? "check" : "bell", ui.accent, 38));
+            empty.addView(symbol);
+            ui.gap(empty, 22);
+            TextView title = ui.text(showingDone ? "Todo lo que completes, aquí" : "Sin pendientes por ahora", 21, ui.ink, true);
+            title.setGravity(Gravity.CENTER);
+            empty.addView(title);
+            ui.gap(empty, 10);
+            TextView body = ui.text(showingDone ? "Marca un recordatorio como realizado\npara encontrarlo en esta lista." :
+                    "Añade lo que quieres recordar.\nNos encargamos del aviso.", 15, ui.muted, false);
+            body.setGravity(Gravity.CENTER);
+            empty.addView(body);
+            list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
         }
     }
-    private String repeatName(String r) { switch(r) { case "daily":return "Cada día"; case "weekly":return "Cada semana"; case "monthly":return "Cada mes"; default:return "Una vez"; } }
+
+    private String dayGroup(long when) {
+        java.time.LocalDate date = Instant.ofEpochMilli(when).atZone(ZoneId.systemDefault()).toLocalDate();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        if (date.isBefore(today)) return "ANTERIORES";
+        if (date.equals(today)) return "HOY";
+        if (date.equals(today.plusDays(1))) return "MAÑANA";
+        return "MÁS ADELANTE";
+    }
+
+    private void reminderCard(Store.Item item) {
+        LinearLayout card = ui.card();
+        LinearLayout top = ui.row();
+        TextView status = ui.text(item.done ? "REALIZADO" : item.whenMs < System.currentTimeMillis() ? "HORA PASADA" : "PROGRAMADO", 10,
+                item.done ? ui.success : ui.accent, true);
+        status.setLetterSpacing(0.06f);
+        top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(ui.icon(item.done ? "check" : "clock", item.done ? ui.success : ui.accent, 18));
+        card.addView(top);
+        ui.gap(card, 12);
+        TextView title = ui.text(item.title, 19, item.done ? ui.muted : ui.ink, true);
+        if (item.done) title.setPaintFlags(title.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        card.addView(title);
+        ui.gap(card, 12);
+        card.addView(ui.text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(item.whenMs)), 14, ui.muted, false));
+        ui.gap(card, 5);
+        card.addView(ui.text(repeatName(item.repeat) + " · " + noticeSummary(item.offsets), 12, ui.muted, false));
+        ui.gap(card, 16);
+        Button edit = ui.button("Ver y editar", false, () -> editor(item));
+        edit.setTextSize(14);
+        card.addView(edit, new LinearLayout.LayoutParams(-1, -2));
+        list.addView(card, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private String noticeSummary(String offsets) {
+        int count = Integer.bitCount(Integer.parseInt(offsets) & 31);
+        return count == 1 ? "1 aviso" : count + " avisos";
+    }
+
+    private String repeatName(String r) {
+        switch (r) { case "daily": return "Cada día"; case "weekly": return "Cada semana";
+            case "monthly": return "Cada mes"; default: return "Una vez"; }
+    }
+
     private void editor(Store.Item current) {
-        LinearLayout form=column(); form.addView(label(current==null?"Nuevo recordatorio":"Editar recordatorio",25));
-        draft=new EditText(this); draft.setSingleLine(false); draft.setMinLines(2); draft.setHint("Ej.: Llamar a Juan mañana a las 3 de la tarde, avísame 30 minutos antes"); draft.setText(current==null?"":current.title); form.addView(draft);
-        form.addView(button("🎤 Dictar",()->listen())); form.addView(label("Revisa la fecha y la hora antes de guardar.",14));
-        Parsed parsed=current==null?parse(""):new Parsed(current.title,current.whenMs,0);
-        DatePicker date=new DatePicker(this); Calendar cal=Calendar.getInstance(); cal.setTimeInMillis(parsed.when); date.init(cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH),null); form.addView(date);
-        TimePicker time=new TimePicker(this); time.setIs24HourView(true); time.setHour(cal.get(Calendar.HOUR_OF_DAY)); time.setMinute(cal.get(Calendar.MINUTE)); form.addView(time);
-        form.addView(label("Avisarme",19)); CheckBox[] checks=new CheckBox[5]; String[] labels={"A la hora indicada","15 minutos antes","30 minutos antes","1 hora antes","1 día antes"};
-        int mask=current==null?3:Integer.parseInt(current.offsets);
-        for(int k=0;k<5;k++){checks[k]=new CheckBox(this);checks[k].setText(labels[k]);checks[k].setChecked((mask&(1<<k))!=0);form.addView(checks[k]);}
-        form.addView(label("Repetir",19)); Spinner repeat=new Spinner(this); String[] names={"Una vez","Cada día","Cada semana","Cada mes"}; repeat.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names)); String[] rules={"none","daily","weekly","monthly"}; if(current!=null)for(int k=0;k<4;k++)if(rules[k].equals(current.repeat))repeat.setSelection(k); form.addView(repeat);
-        draft.addTextChangedListener(new android.text.TextWatcher(){ public void beforeTextChanged(CharSequence s,int st,int count,int after){} public void onTextChanged(CharSequence s,int st,int before,int count){} public void afterTextChanged(android.text.Editable e){ if(current!=null)return; Parsed p=parse(e.toString()); if(p.confidence>0){ Calendar c=Calendar.getInstance(); c.setTimeInMillis(p.when); date.updateDate(c.get(Calendar.YEAR),c.get(Calendar.MONTH),c.get(Calendar.DAY_OF_MONTH));time.setHour(c.get(Calendar.HOUR_OF_DAY));time.setMinute(c.get(Calendar.MINUTE)); } if(p.offset>=0&&p.offset<5)checks[p.offset].setChecked(true); }});
-        form.addView(button("Guardar",()->{
-            String title=draft.getText().toString().trim(); if(title.isEmpty()){toast("Escribe el recordatorio");return;}
-            Calendar c=Calendar.getInstance(); c.set(date.getYear(),date.getMonth(),date.getDayOfMonth(),time.getHour(),time.getMinute(),0);c.set(Calendar.MILLISECOND,0);
-            if(c.getTimeInMillis()<=System.currentTimeMillis()){toast("Elige una fecha y hora futuras");return;}
-            int bits=0;for(int k=0;k<5;k++)if(checks[k].isChecked())bits|=1<<k; if(bits==0){toast("Selecciona al menos un aviso");return;}
-            Store.Item i=new Store.Item(current==null?0:current.id,title,c.getTimeInMillis(),String.valueOf(bits),rules[repeat.getSelectedItemPosition()],false);
-            i.id=store.save(i); Scheduler.schedule(this,i); if(current!=null)getSystemService(NotificationManager.class).cancelAll(); showHome(); askExactPermission();
-        }));
-        if(current!=null) {
-            form.addView(button(current.done?"Reactivar":"Marcar como realizado",()->{current.done=!current.done;store.save(current);Scheduler.schedule(this,current);showHome();}));
-            form.addView(button("Eliminar",()->new AlertDialog.Builder(this).setMessage("¿Eliminar este recordatorio?").setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(d,w)->{Scheduler.cancel(this,current.id);store.delete(current.id);showHome();}).show()));
+        editing = true;
+        editorItem = current;
+        LinearLayout root = ui.column();
+        LinearLayout header = ui.row();
+        Button back = ui.button("Volver", false, this::leaveEditor);
+        header.addView(back);
+        TextView headerTitle = ui.text(current == null ? "Nuevo recordatorio" : "Editar recordatorio", 19, ui.ink, true);
+        headerTitle.setPadding(ui.dp(14), 0, 0, 0);
+        header.addView(headerTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(header);
+        ui.gap(root, 16);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        LinearLayout form = ui.column();
+        scroll.addView(form);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout titleCard = ui.card();
+        ui.section(titleCard, "¿Qué quieres recordar?", null);
+        draft = new EditText(this);
+        draft.setTextSize(18);
+        draft.setTextColor(ui.ink);
+        draft.setHintTextColor(ui.muted);
+        draft.setBackground(ui.shape(ui.background, 12, false));
+        draft.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        draft.setGravity(Gravity.TOP | Gravity.START);
+        draft.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        draft.setMinLines(2);
+        draft.setHint("Ej.: Llamar a Juan mañana a las 15:30");
+        draft.setContentDescription("Texto del recordatorio");
+        draft.setText(current == null ? "" : current.title);
+        titleCard.addView(draft, new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(titleCard, 12);
+        titleCard.addView(ui.button("Dictar recordatorio", false, this::listen), new LinearLayout.LayoutParams(-1, -2));
+        form.addView(titleCard);
+        ui.gap(form, 16);
+
+        Parsed parsed = current == null ? parse("") : new Parsed(current.title, current.whenMs, 0);
+        Calendar selected = Calendar.getInstance();
+        selected.setTimeInMillis(parsed.when);
+        editorWhen = selected;
+        LinearLayout whenCard = ui.card();
+        ui.section(whenCard, "Fecha y hora", "Comprueba estos datos antes de guardar.");
+        Button dateButton = ui.button("", false, () -> {});
+        Button timeButton = ui.button("", false, () -> {});
+        Runnable updateWhen = () -> {
+            dateButton.setText(DateFormat.getDateInstance(DateFormat.MEDIUM).format(selected.getTime()));
+            timeButton.setText(String.format(Locale.getDefault(), "%02d:%02d", selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE)));
+        };
+        updateEditorWhen = updateWhen;
+        dateButton.setContentDescription("Elegir fecha");
+        timeButton.setContentDescription("Elegir hora");
+        dateButton.setOnClickListener(v -> new DatePickerDialog(this, (picker, year, month, day) -> {
+            selected.set(year, month, day); updateWhen.run();
+        }, selected.get(Calendar.YEAR), selected.get(Calendar.MONTH), selected.get(Calendar.DAY_OF_MONTH)).show());
+        timeButton.setOnClickListener(v -> new TimePickerDialog(this, (picker, hour, minute) -> {
+            selected.set(Calendar.HOUR_OF_DAY, hour); selected.set(Calendar.MINUTE, minute); updateWhen.run();
+        }, selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), true).show());
+        updateWhen.run();
+        whenCard.addView(dateButton, new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(whenCard, 8);
+        whenCard.addView(timeButton, new LinearLayout.LayoutParams(-1, -2));
+        form.addView(whenCard);
+        ui.gap(form, 16);
+
+        LinearLayout alertCard = ui.card();
+        ui.section(alertCard, "Cuándo avisarte", "Puedes elegir más de un aviso.");
+        CheckBox[] checks = new CheckBox[5];
+        editorChecks = checks;
+        String[] labels = {"A la hora indicada", "15 minutos antes", "30 minutos antes", "1 hora antes", "1 día antes"};
+        int mask = current == null ? 3 : Integer.parseInt(current.offsets);
+        for (int k = 0; k < checks.length; k++) {
+            checks[k] = new CheckBox(this);
+            checks[k].setText(labels[k]);
+            checks[k].setTextColor(ui.ink);
+            checks[k].setTextSize(15);
+            checks[k].setMinHeight(ui.dp(48));
+            checks[k].setButtonTintList(new android.content.res.ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{ui.accent, ui.muted}));
+            checks[k].setChecked((mask & (1 << k)) != 0);
+            alertCard.addView(checks[k], new LinearLayout.LayoutParams(-1, -2));
         }
-        form.addView(button("Volver",this::showHome)); ScrollView scroll=new ScrollView(this);scroll.addView(form);setContentView(scroll);
+        form.addView(alertCard);
+        ui.gap(form, 16);
+        LinearLayout repeatCard = ui.card();
+        ui.section(repeatCard, "Repetición", null);
+        Spinner repeat = new Spinner(this);
+        editorRepeat = repeat;
+        String[] names = {"Una vez", "Cada día", "Cada semana", "Cada mes"};
+        String[] rules = {"none", "daily", "weekly", "monthly"};
+        repeat.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+        repeat.setMinimumHeight(ui.dp(48));
+        repeat.setContentDescription("Repetición del recordatorio");
+        if (current != null) for (int k = 0; k < rules.length; k++) if (rules[k].equals(current.repeat)) repeat.setSelection(k);
+        repeatCard.addView(repeat, new LinearLayout.LayoutParams(-1, -2));
+        form.addView(repeatCard);
+        ui.gap(form, 16);
+
+        draft.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(android.text.Editable value) {
+                if (current != null) return;
+                Parsed p = parse(value.toString());
+                if (p.confidence > 0) { selected.setTimeInMillis(p.when); updateWhen.run(); }
+                if (p.offset >= 0 && p.offset < checks.length) checks[p.offset].setChecked(true);
+            }
+        });
+        if (current != null) {
+            LinearLayout actions = ui.card();
+            ui.section(actions, "Este recordatorio", null);
+            actions.addView(ui.button(current.done ? "Reactivar recordatorio" : "Marcar como realizado", false, () -> {
+                current.done = !current.done;
+                store.save(current);
+                Scheduler.schedule(this, current);
+                showingDone = current.done;
+                showHome();
+            }), new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(actions, 10);
+            Button delete = ui.button("Eliminar recordatorio", false, () -> new AlertDialog.Builder(this)
+                    .setTitle("¿Eliminar recordatorio?").setMessage(current.title)
+                    .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar", (d, w) -> {
+                        Scheduler.cancel(this, current.id); store.delete(current.id); showHome();
+                    }).show());
+            delete.setTextColor(ui.danger);
+            actions.addView(delete, new LinearLayout.LayoutParams(-1, -2));
+            form.addView(actions);
+            ui.gap(form, 16);
+        }
+        ui.gap(root, 12);
+        root.addView(ui.button("Guardar recordatorio", true, () -> {
+            String title = draft.getText().toString().trim();
+            if (title.isEmpty()) { draft.setError("Escribe el recordatorio"); draft.requestFocus(); return; }
+            selected.set(Calendar.SECOND, 0); selected.set(Calendar.MILLISECOND, 0);
+            if (selected.getTimeInMillis() <= System.currentTimeMillis()) { toast("Elige una fecha y hora futuras"); return; }
+            int bits = 0;
+            for (int k = 0; k < checks.length; k++) if (checks[k].isChecked()) bits |= 1 << k;
+            if (bits == 0) { toast("Selecciona al menos un aviso"); return; }
+            Store.Item item = new Store.Item(current == null ? 0 : current.id, title,
+                    selected.getTimeInMillis(), String.valueOf(bits), rules[repeat.getSelectedItemPosition()], false);
+            item.id = store.save(item);
+            Scheduler.schedule(this, item);
+            if (current != null) getSystemService(NotificationManager.class).cancelAll();
+            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+                    .hideSoftInputFromWindow(draft.getWindowToken(), 0);
+            showingDone = false;
+            showHome();
+            askExactPermission();
+        }), new LinearLayout.LayoutParams(-1, -2));
+        root.setFocusableInTouchMode(true);
+        ui.screen(root);
+        root.requestFocus();
     }
+
+    private void leaveEditor() {
+        new AlertDialog.Builder(this).setTitle("¿Salir del recordatorio?")
+                .setMessage("Los cambios sin guardar se perderán.")
+                .setNegativeButton("Seguir editando", null)
+                .setPositiveButton("Salir", (dialog, which) -> showHome()).show();
+    }
+
+    @Override public void onBackPressed() {
+        if (editing) leaveEditor(); else super.onBackPressed();
+    }
+
     private void askExactPermission() { if(Build.VERSION.SDK_INT>=31){AlarmManager am=getSystemService(AlarmManager.class);if(!am.canScheduleExactAlarms())new AlertDialog.Builder(this).setMessage("Para que los avisos lleguen a la hora indicada, permite las alarmas exactas de Recordatorios en los ajustes de Android.").setPositiveButton("Abrir ajustes",(d,w)->startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(android.net.Uri.parse("package:"+getPackageName())))).setNegativeButton("Después",null).show();} }
     private void listen() { Intent i=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH); i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);i.putExtra(RecognizerIntent.EXTRA_LANGUAGE,"es-ES");i.putExtra(RecognizerIntent.EXTRA_PROMPT,"Di tu recordatorio");try{startActivityForResult(i,SPEECH);}catch(Exception e){toast("No hay servicio de reconocimiento de voz disponible");} }
     @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==SPEECH&&result==RESULT_OK&&data!=null){ArrayList<String> words=data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);if(words!=null&&!words.isEmpty()&&draft!=null)draft.setText(words.get(0));}}

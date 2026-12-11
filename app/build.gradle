@@ -10,6 +10,7 @@ android {
         targetSdk 35
         versionCode appVersion.getProperty('versionCode').toInteger()
         versionName appVersion.getProperty('versionName')
+        testInstrumentationRunner 'com.manuel.recordatorios.UiSmokeTest'
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
