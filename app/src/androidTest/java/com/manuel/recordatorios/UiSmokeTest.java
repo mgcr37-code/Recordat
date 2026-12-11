@@ -157,8 +157,8 @@ public final class UiSmokeTest extends Instrumentation {
             screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream);
         }
         screenshot.recycle();
-        shell("mkdir -p /data/local/tmp/recordat-previews && cp " + new File(directory, name).getAbsolutePath()
-                + " /data/local/tmp/recordat-previews/" + name);
+        shell("mkdir -p /data/local/tmp/recordat-previews");
+        shell("screencap -p /data/local/tmp/recordat-previews/" + name);
     }
 
     private void shell(String command) throws IOException {
