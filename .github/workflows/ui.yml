@@ -35,7 +35,7 @@ jobs:
           disable-animations: true
           script: |
             ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
-            adb pull /sdcard/Android/data/com.manuel.recordatorios/files/ui-previews ui-previews
+            adb pull /data/local/tmp/recordat-previews ui-previews
       - uses: actions/upload-artifact@v4
         if: always()
         with:
