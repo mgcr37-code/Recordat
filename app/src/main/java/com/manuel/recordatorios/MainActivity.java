@@ -25,7 +25,8 @@ public class MainActivity extends Activity {
     private CheckBox[] editorChecks;
     private Spinner editorRepeat;
     private Runnable updateEditorWhen;
-    private boolean showingDone = false, editing = false, manualWhen = false;
+    private boolean showingDone = false, editing = false, manualWhen = false, use24h = true;
+    private SharedPreferences prefs;
     private static final int SPEECH = 42;
     private int calendarMode = 0;
     private LocalDate selectedDay = LocalDate.now();
@@ -34,9 +35,12 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         store = new Store(this);
         ui = new Ui(this);
+        prefs = getSharedPreferences("recordat_prefs", MODE_PRIVATE);
+        use24h = prefs.contains("use24h") ? prefs.getBoolean("use24h", true) : android.text.format.DateFormat.is24HourFormat(this);
         Scheduler.channel(this);
         showHome();
         if (state != null) {
+            use24h = state.getBoolean("use24h", use24h);
             showingDone = state.getBoolean("showingDone");
             calendarMode = state.getInt("calendarMode");
             selectedDay = LocalDate.parse(state.getString("selectedDay", LocalDate.now().toString()));
@@ -61,6 +65,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putInt("calendarMode", calendarMode);
         state.putString("selectedDay", selectedDay.toString());
+        state.putBoolean("use24h", use24h);
         state.putBoolean("showingDone", showingDone);
         state.putBoolean("editing", editing);
         if (editing && draft != null) {
@@ -223,9 +228,9 @@ public class MainActivity extends Activity {
         row.setPadding(ui.dp(12),ui.dp(12),ui.dp(12),ui.dp(12));
         ui.touch(row,ui.surface,14);
         row.setMinimumHeight(ui.dp(72));
-        TextView hour=ui.text(java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(
-                Instant.ofEpochMilli(item.whenMs).atZone(ZoneId.systemDefault())),16,ui.accent,true);
-        row.addView(hour,new LinearLayout.LayoutParams(ui.dp(58),-2));
+        ZonedDateTime itemTime = Instant.ofEpochMilli(item.whenMs).atZone(ZoneId.systemDefault());
+        TextView hour=ui.text(formatTime(itemTime.getHour(), itemTime.getMinute(), use24h),15,ui.accent,true);
+        row.addView(hour,new LinearLayout.LayoutParams(ui.dp(use24h ? 58 : 78),-2));
         LinearLayout words=ui.column();
         TextView title=ui.text(item.title,16,item.done?ui.muted:ui.ink,true);
         title.setMaxLines(2); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -242,6 +247,13 @@ public class MainActivity extends Activity {
     private String noticeSummary(String offsets) {
         int count = Integer.bitCount(Scheduler.parseOffsets(offsets) & 31);
         return count == 1 ? "1 aviso" : count + " avisos";
+    }
+
+    static String formatTime(int hour24, int minute, boolean is24h) {
+        if (is24h) return String.format(Locale.getDefault(), "%02d:%02d", hour24, minute);
+        int hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
+        String period = hour24 < 12 ? "AM" : "PM";
+        return String.format(Locale.getDefault(), "%d:%02d %s", hour12, minute, period);
     }
 
     private String repeatName(String r) {
@@ -299,7 +311,7 @@ public class MainActivity extends Activity {
         Button timeButton = ui.button("", false, () -> {});
         Runnable updateWhen = () -> {
             dateButton.setText(DateFormat.getDateInstance(DateFormat.MEDIUM).format(selected.getTime()));
-            timeButton.setText(String.format(Locale.getDefault(), "%02d:%02d", selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE)));
+            timeButton.setText(formatTime(selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), use24h));
         };
         updateEditorWhen = updateWhen;
         dateButton.setContentDescription("Elegir fecha");
@@ -309,11 +321,43 @@ public class MainActivity extends Activity {
         }, selected.get(Calendar.YEAR), selected.get(Calendar.MONTH), selected.get(Calendar.DAY_OF_MONTH)).show());
         timeButton.setOnClickListener(v -> new TimePickerDialog(this, (picker, hour, minute) -> {
             manualWhen = true; selected.set(Calendar.HOUR_OF_DAY, hour); selected.set(Calendar.MINUTE, minute); updateWhen.run();
-        }, selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), true).show());
+        }, selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), use24h).show());
+        LinearLayout formatRow = ui.row();
+        formatRow.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        formatRow.setBackground(ui.shape(ui.line, 14, false));
+        TextView fmt24 = ui.text("24 h", 14, ui.muted, true);
+        TextView fmt12 = ui.text("12 h (AM/PM)", 14, ui.muted, true);
+        Runnable updateFormatTabs = () -> {
+            for (TextView choice : new TextView[]{fmt24, fmt12}) {
+                boolean isSelected = (choice == fmt24) == use24h;
+                choice.setSelected(isSelected);
+                choice.setTextColor(isSelected ? ui.accent : ui.muted);
+                ui.touch(choice, isSelected ? ui.surface : ui.line, 10);
+            }
+        };
+        for (TextView choice : new TextView[]{fmt24, fmt12}) {
+            final boolean choose24 = choice == fmt24;
+            choice.setGravity(Gravity.CENTER);
+            choice.setMinHeight(ui.dp(48));
+            choice.setFocusable(true);
+            choice.setContentDescription(choose24 ? "Formato de 24 horas" : "Formato de 12 horas AM o PM");
+            choice.setOnClickListener(v -> {
+                use24h = choose24;
+                prefs.edit().putBoolean("use24h", use24h).apply();
+                updateFormatTabs.run();
+                updateWhen.run();
+            });
+            formatRow.addView(choice, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        updateFormatTabs.run();
         updateWhen.run();
         whenCard.addView(dateButton, new LinearLayout.LayoutParams(-1, -2));
         ui.gap(whenCard, 8);
         whenCard.addView(timeButton, new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(whenCard, 10);
+        whenCard.addView(ui.text("Formato de hora", 13, ui.muted, true));
+        ui.gap(whenCard, 6);
+        whenCard.addView(formatRow, new LinearLayout.LayoutParams(-1, -2));
         form.addView(whenCard);
         ui.gap(form, 16);
 
