@@ -23,7 +23,7 @@ public final class AlarmReceiver extends android.content.BroadcastReceiver {
                 advanced=true;
                 i.whenMs=Scheduler.next(originalWhen,i.repeat);
                 s.save(i);
-                Scheduler.schedule(c,i);
+                Scheduler.scheduleNextOccurrence(c,i);
             }
             Scheduler.channel(c);
             Intent open=new Intent(c,MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -42,6 +42,8 @@ public final class AlarmReceiver extends android.content.BroadcastReceiver {
 
     private PendingIntent action(Context c,long id,String what,int slot,long occurrenceMs,boolean advanced) {
         Intent in=new Intent(c,ActionReceiver.class).setAction(what)
+            // Extras do not distinguish PendingIntents. Bind each action to its occurrence.
+            .setData(android.net.Uri.parse("recordat://notification/" + id + "/" + occurrenceMs + "/" + advanced))
             .putExtra("id",id)
             .putExtra("occurrenceMs",occurrenceMs)
             .putExtra("advanced",advanced);

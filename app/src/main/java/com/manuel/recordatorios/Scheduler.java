@@ -44,6 +44,11 @@ final class Scheduler {
 
     static void schedule(Context c,Store.Item item) {
         cancel(c,item.id);
+        scheduleNextOccurrence(c,item);
+    }
+
+    static void scheduleNextOccurrence(Context c,Store.Item item) {
+        for (int slot=0;slot<MINUTES.length;slot++) cancelSlot(c,item.id,slot);
         if(item.done)return;
         AlarmManager am=c.getSystemService(AlarmManager.class);
         int mask=parseOffsets(item.offsets);
