@@ -155,11 +155,52 @@ public final class UiSmokeTest extends Instrumentation {
         require(store.get(item.id).done, "Done action did not persist");
         for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications())
             require(active.getId() != Scheduler.request(item.id, 1), "Done left notification visible");
-        PendingIntent snooze = PendingIntent.getBroadcast(context, Scheduler.request(item.id, 5),
+        PendingIntent snooze = PendingIntent.getBroadcast(context, Scheduler.request(item.id, Scheduler.SNOOZE_SLOT),
                 new Intent(context, AlarmReceiver.class), PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        require(snooze != null, "Snooze alarm was not scheduled");
         // AlarmManager cancellation is exercised through the same pending-intent identity.
         Scheduler.cancel(context, item.id);
         store.delete(item.id);
+
+        // Verify recurring reminders stay active when completing from a notification.
+        long recWhen = System.currentTimeMillis() + 3600000;
+        Store.Item recurring = new Store.Item(0, "Vitamina diaria", recWhen, "3", "daily", false);
+        recurring.id = store.save(recurring);
+        new AlarmReceiver().onReceive(context, new Intent().putExtra("id", recurring.id).putExtra("slot", 0));
+        SystemClock.sleep(300);
+        Store.Item advancedItem = store.get(recurring.id);
+        require(advancedItem != null && advancedItem.whenMs > recWhen, "Recurring reminder did not advance");
+        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+            if (active.getId() == Scheduler.request(recurring.id, 0)) active.getNotification().actions[1].actionIntent.send();
+        }
+        SystemClock.sleep(600);
+        Store.Item afterDone = store.get(recurring.id);
+        require(afterDone != null && !afterDone.done, "Done cancelled recurring series");
+        require(afterDone.whenMs == advancedItem.whenMs, "Done double-advanced recurring series");
+        // The original alarm must not cancel an independently scheduled snooze.
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        long previousOccurrence = store.get(recurring.id).whenMs;
+        new AlarmReceiver().onReceive(context, new Intent().putExtra("id", recurring.id).putExtra("slot", 1));
+        SystemClock.sleep(350);
+        PendingIntent earlier = reminderAction(notifications, recurring.id, 1);
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        alarms.setExact(AlarmManager.RTC_WAKEUP, System.currentTimeMillis()+3000,
+                Scheduler.pending(context, recurring.id, Scheduler.SNOOZE_SLOT));
+        new AlarmReceiver().onReceive(context, new Intent().putExtra("id", recurring.id).putExtra("slot", 0));
+        SystemClock.sleep(350);
+        require(!earlier.equals(reminderAction(notifications, recurring.id, 0)), "Actions for separate occurrences share a token");
+        boolean delivered = false;
+        long deadline = SystemClock.elapsedRealtime()+12000;
+        while (!delivered && SystemClock.elapsedRealtime()<deadline) {
+            for (android.service.notification.StatusBarNotification active : notifications.getActiveNotifications())
+                if (active.getId()==Scheduler.request(recurring.id, Scheduler.SNOOZE_SLOT)) delivered=true;
+            if (!delivered) SystemClock.sleep(250);
+        }
+        require(delivered, "Advancing a recurring reminder cancelled the snooze");
+        require(store.get(recurring.id).whenMs > previousOccurrence, "Series did not advance");
+        Scheduler.dismiss(context, recurring.id);
+        Scheduler.cancel(context, recurring.id);
+        store.delete(recurring.id);
         store.close();
     }
 
@@ -192,6 +233,12 @@ public final class UiSmokeTest extends Instrumentation {
             view.performClick();
         });
         waitForIdleSync();
+    }
+
+    private PendingIntent reminderAction(NotificationManager manager,long id,int slot) {
+        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications())
+            if (active.getId()==Scheduler.request(id,slot)) return active.getNotification().actions[1].actionIntent;
+        throw new AssertionError("Missing notification for slot "+slot);
     }
 
     private void capture(String name) throws IOException {

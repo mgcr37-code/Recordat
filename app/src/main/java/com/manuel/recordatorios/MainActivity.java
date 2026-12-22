@@ -13,7 +13,6 @@ import android.widget.*;
 import java.text.DateFormat;
 import java.time.*;
 import java.util.*;
-import java.util.regex.*;
 
 public class MainActivity extends Activity {
     private Store store;
@@ -26,7 +25,8 @@ public class MainActivity extends Activity {
     private CheckBox[] editorChecks;
     private Spinner editorRepeat;
     private Runnable updateEditorWhen;
-    private boolean showingDone = false, editing = false;
+    private boolean showingDone = false, editing = false, manualWhen = false, use24h = true;
+    private SharedPreferences prefs;
     private static final int SPEECH = 42;
     private int calendarMode = 0;
     private LocalDate selectedDay = LocalDate.now();
@@ -35,9 +35,12 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         store = new Store(this);
         ui = new Ui(this);
+        prefs = getSharedPreferences("recordat_prefs", MODE_PRIVATE);
+        use24h = prefs.contains("use24h") ? prefs.getBoolean("use24h", true) : android.text.format.DateFormat.is24HourFormat(this);
         Scheduler.channel(this);
         showHome();
         if (state != null) {
+            use24h = state.getBoolean("use24h", use24h);
             showingDone = state.getBoolean("showingDone");
             calendarMode = state.getInt("calendarMode");
             selectedDay = LocalDate.parse(state.getString("selectedDay", LocalDate.now().toString()));
@@ -45,6 +48,7 @@ public class MainActivity extends Activity {
                 long id = state.getLong("editorId");
                 editor(id == 0 ? null : store.get(id));
                 draft.setText(state.getString("draft", ""));
+                manualWhen = state.getBoolean("manualWhen");
                 editorWhen.setTimeInMillis(state.getLong("when"));
                 updateEditorWhen.run();
                 int mask = state.getInt("offsets");
@@ -61,11 +65,13 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putInt("calendarMode", calendarMode);
         state.putString("selectedDay", selectedDay.toString());
+        state.putBoolean("use24h", use24h);
         state.putBoolean("showingDone", showingDone);
         state.putBoolean("editing", editing);
         if (editing && draft != null) {
             state.putLong("editorId", editorItem == null ? 0 : editorItem.id);
             state.putString("draft", draft.getText().toString());
+            state.putBoolean("manualWhen", manualWhen);
             state.putLong("when", editorWhen.getTimeInMillis());
             int mask = 0;
             for (int k = 0; k < editorChecks.length; k++) if (editorChecks[k].isChecked()) mask |= 1 << k;
@@ -77,6 +83,11 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (list != null && !editing) refresh();
+    }
+
+    @Override protected void onDestroy() {
+        if (store != null) store.close();
+        super.onDestroy();
     }
 
     private void showHome() {
@@ -217,9 +228,9 @@ public class MainActivity extends Activity {
         row.setPadding(ui.dp(12),ui.dp(12),ui.dp(12),ui.dp(12));
         ui.touch(row,ui.surface,14);
         row.setMinimumHeight(ui.dp(72));
-        TextView hour=ui.text(java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(
-                Instant.ofEpochMilli(item.whenMs).atZone(ZoneId.systemDefault())),16,ui.accent,true);
-        row.addView(hour,new LinearLayout.LayoutParams(ui.dp(58),-2));
+        ZonedDateTime itemTime = Instant.ofEpochMilli(item.whenMs).atZone(ZoneId.systemDefault());
+        TextView hour=ui.text(formatTime(itemTime.getHour(), itemTime.getMinute(), use24h),15,ui.accent,true);
+        row.addView(hour,new LinearLayout.LayoutParams(ui.dp(use24h ? 58 : 78),-2));
         LinearLayout words=ui.column();
         TextView title=ui.text(item.title,16,item.done?ui.muted:ui.ink,true);
         title.setMaxLines(2); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -234,8 +245,15 @@ public class MainActivity extends Activity {
     }
 
     private String noticeSummary(String offsets) {
-        int count = Integer.bitCount(Integer.parseInt(offsets) & 31);
+        int count = Integer.bitCount(Scheduler.parseOffsets(offsets) & 31);
         return count == 1 ? "1 aviso" : count + " avisos";
+    }
+
+    static String formatTime(int hour24, int minute, boolean is24h) {
+        if (is24h) return String.format(Locale.getDefault(), "%02d:%02d", hour24, minute);
+        int hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
+        String period = hour24 < 12 ? "AM" : "PM";
+        return String.format(Locale.getDefault(), "%d:%02d %s", hour12, minute, period);
     }
 
     private String repeatName(String r) {
@@ -246,6 +264,7 @@ public class MainActivity extends Activity {
     private void editor(Store.Item current) {
         editing = true;
         editorItem = current;
+        manualWhen = current != null;
         LinearLayout root = ui.column();
         LinearLayout header = ui.row();
         Button back = ui.button("Volver", false, this::leaveEditor);
@@ -282,7 +301,7 @@ public class MainActivity extends Activity {
         form.addView(titleCard);
         ui.gap(form, 16);
 
-        Parsed parsed = current == null ? parse("") : new Parsed(current.title, current.whenMs, 0);
+        ReminderParser.Parsed parsed = current == null ? ReminderParser.parse("") : new ReminderParser.Parsed(current.title, current.whenMs, 0, -1);
         Calendar selected = Calendar.getInstance();
         selected.setTimeInMillis(parsed.when);
         editorWhen = selected;
@@ -292,21 +311,53 @@ public class MainActivity extends Activity {
         Button timeButton = ui.button("", false, () -> {});
         Runnable updateWhen = () -> {
             dateButton.setText(DateFormat.getDateInstance(DateFormat.MEDIUM).format(selected.getTime()));
-            timeButton.setText(String.format(Locale.getDefault(), "%02d:%02d", selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE)));
+            timeButton.setText(formatTime(selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), use24h));
         };
         updateEditorWhen = updateWhen;
         dateButton.setContentDescription("Elegir fecha");
         timeButton.setContentDescription("Elegir hora");
         dateButton.setOnClickListener(v -> new DatePickerDialog(this, (picker, year, month, day) -> {
-            selected.set(year, month, day); updateWhen.run();
+            manualWhen = true; selected.set(year, month, day); updateWhen.run();
         }, selected.get(Calendar.YEAR), selected.get(Calendar.MONTH), selected.get(Calendar.DAY_OF_MONTH)).show());
         timeButton.setOnClickListener(v -> new TimePickerDialog(this, (picker, hour, minute) -> {
-            selected.set(Calendar.HOUR_OF_DAY, hour); selected.set(Calendar.MINUTE, minute); updateWhen.run();
-        }, selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), true).show());
+            manualWhen = true; selected.set(Calendar.HOUR_OF_DAY, hour); selected.set(Calendar.MINUTE, minute); updateWhen.run();
+        }, selected.get(Calendar.HOUR_OF_DAY), selected.get(Calendar.MINUTE), use24h).show());
+        LinearLayout formatRow = ui.row();
+        formatRow.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        formatRow.setBackground(ui.shape(ui.line, 14, false));
+        TextView fmt24 = ui.text("24 h", 14, ui.muted, true);
+        TextView fmt12 = ui.text("12 h (AM/PM)", 14, ui.muted, true);
+        Runnable updateFormatTabs = () -> {
+            for (TextView choice : new TextView[]{fmt24, fmt12}) {
+                boolean isSelected = (choice == fmt24) == use24h;
+                choice.setSelected(isSelected);
+                choice.setTextColor(isSelected ? ui.accent : ui.muted);
+                ui.touch(choice, isSelected ? ui.surface : ui.line, 10);
+            }
+        };
+        for (TextView choice : new TextView[]{fmt24, fmt12}) {
+            final boolean choose24 = choice == fmt24;
+            choice.setGravity(Gravity.CENTER);
+            choice.setMinHeight(ui.dp(48));
+            choice.setFocusable(true);
+            choice.setContentDescription(choose24 ? "Formato de 24 horas" : "Formato de 12 horas AM o PM");
+            choice.setOnClickListener(v -> {
+                use24h = choose24;
+                prefs.edit().putBoolean("use24h", use24h).apply();
+                updateFormatTabs.run();
+                updateWhen.run();
+            });
+            formatRow.addView(choice, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        updateFormatTabs.run();
         updateWhen.run();
         whenCard.addView(dateButton, new LinearLayout.LayoutParams(-1, -2));
         ui.gap(whenCard, 8);
         whenCard.addView(timeButton, new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(whenCard, 10);
+        whenCard.addView(ui.text("Formato de hora", 13, ui.muted, true));
+        ui.gap(whenCard, 6);
+        whenCard.addView(formatRow, new LinearLayout.LayoutParams(-1, -2));
         form.addView(whenCard);
         ui.gap(form, 16);
 
@@ -315,7 +366,7 @@ public class MainActivity extends Activity {
         CheckBox[] checks = new CheckBox[5];
         editorChecks = checks;
         String[] labels = {"A la hora indicada", "15 minutos antes", "30 minutos antes", "1 hora antes", "1 día antes"};
-        int mask = current == null ? 3 : Integer.parseInt(current.offsets);
+        int mask = current == null ? 3 : Scheduler.parseOffsets(current.offsets);
         for (int k = 0; k < checks.length; k++) {
             checks[k] = new CheckBox(this);
             checks[k].setText(labels[k]);
@@ -348,8 +399,8 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(android.text.Editable value) {
                 if (current != null) return;
-                Parsed p = parse(value.toString());
-                if (p.confidence > 0) { selected.setTimeInMillis(p.when); updateWhen.run(); }
+                ReminderParser.Parsed p = ReminderParser.parse(value.toString());
+                if (!manualWhen && p.confidence > 0) { selected.setTimeInMillis(p.when); updateWhen.run(); }
                 if (p.offset >= 0 && p.offset < checks.length) checks[p.offset].setChecked(true);
             }
         });
@@ -387,7 +438,7 @@ public class MainActivity extends Activity {
                     selected.getTimeInMillis(), String.valueOf(bits), rules[repeat.getSelectedItemPosition()], false);
             item.id = store.save(item);
             Scheduler.schedule(this, item);
-            if (current != null) getSystemService(NotificationManager.class).cancelAll();
+            if (current != null) Scheduler.dismiss(this, current.id);
             ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
                     .hideSoftInputFromWindow(draft.getWindowToken(), 0);
             showingDone = false;
@@ -410,23 +461,8 @@ public class MainActivity extends Activity {
         if (editing) leaveEditor(); else super.onBackPressed();
     }
 
-    private void askExactPermission() { if(Build.VERSION.SDK_INT>=31){AlarmManager am=getSystemService(AlarmManager.class);if(!am.canScheduleExactAlarms())new AlertDialog.Builder(this).setMessage("Para que los avisos lleguen a la hora indicada, permite las alarmas exactas de Recordatorios en los ajustes de Android.").setPositiveButton("Abrir ajustes",(d,w)->startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(android.net.Uri.parse("package:"+getPackageName())))).setNegativeButton("Después",null).show();} }
+    private void askExactPermission() { if(Build.VERSION.SDK_INT>=31){AlarmManager am=getSystemService(AlarmManager.class);if(!am.canScheduleExactAlarms())new AlertDialog.Builder(this).setMessage("Para que los avisos lleguen a la hora indicada, permite las alarmas exactas de Recordat en los ajustes de Android.").setPositiveButton("Abrir ajustes",(d,w)->startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(android.net.Uri.parse("package:"+getPackageName())))).setNegativeButton("Después",null).show();} }
     private void listen() { Intent i=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH); i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);i.putExtra(RecognizerIntent.EXTRA_LANGUAGE,"es-ES");i.putExtra(RecognizerIntent.EXTRA_PROMPT,"Di tu recordatorio");try{startActivityForResult(i,SPEECH);}catch(Exception e){toast("No hay servicio de reconocimiento de voz disponible");} }
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==SPEECH&&result==RESULT_OK&&data!=null){ArrayList<String> words=data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);if(words!=null&&!words.isEmpty()&&draft!=null)draft.setText(words.get(0));}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==SPEECH&&result==RESULT_OK&&data!=null){ArrayList<String> words=data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);if(words!=null&&!words.isEmpty()&&draft!=null){manualWhen=false;draft.setText(words.get(0));}}}
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
-    private static class Parsed { String title; long when; int confidence,offset=-1; Parsed(String t,long w,int c){title=t;when=w;confidence=c;} }
-    private Parsed parse(String input) {
-        String s=input.toLowerCase(Locale.ROOT); ZonedDateTime now=ZonedDateTime.now(); ZonedDateTime at=now.plusMinutes(5).withSecond(0).withNano(0); if(!at.toLocalDate().equals(now.toLocalDate()))at=now.withHour(23).withMinute(59).withSecond(0).withNano(0); int confidence=0;
-        if(s.contains("pasado mañana")||s.contains("pasado manana")){at=now.plusDays(2);confidence++;}else if(s.contains("mañana")||s.contains("manana")){at=now.plusDays(1);confidence++;}else if(s.contains("hoy")){at=now;confidence++;}
-        Matcher d=Pattern.compile("\\b(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{2,4}))?\\b").matcher(s);
-        if(d.find())try{int year=d.group(3)==null?now.getYear():Integer.parseInt(d.group(3));if(year<100)year+=2000;at=at.withYear(year).withMonth(Integer.parseInt(d.group(2))).withDayOfMonth(Integer.parseInt(d.group(1)));confidence++;}catch(Exception ignored){}
-        Matcher h=Pattern.compile("(?:\\ba\\s+las?\\s+|\\b)(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|de la tarde|de la noche|de la mañana)?").matcher(s);
-        while(h.find()){int hour=Integer.parseInt(h.group(1));if(hour>23||h.group(2)==null&&h.group(3)==null)continue;int minute=h.group(2)==null?0:Integer.parseInt(h.group(2));String mod=h.group(3);if(mod!=null&&(mod.contains("tarde")||mod.contains("noche")||mod.equals("pm"))&&hour<12)hour+=12;if(mod!=null&&(mod.equals("am")||mod.contains("mañana"))&&hour==12)hour=0;try{at=at.withHour(hour).withMinute(minute);confidence++;break;}catch(Exception ignored){}}
-        Parsed p=new Parsed(input,at.toInstant().toEpochMilli(),confidence);
-        if(s.matches(".*(?:av[ií]same|avisa).*?(?:un d[ií]a|1 d[ií]a).*antes.*"))p.offset=4;
-        else if(s.matches(".*(?:av[ií]same|avisa).*?30 minutos?.*antes.*"))p.offset=2;
-        else if(s.matches(".*(?:av[ií]same|avisa).*?15 minutos?.*antes.*"))p.offset=1;
-        else if(s.matches(".*(?:av[ií]same|avisa).*?(?:una hora|1 hora).*antes.*"))p.offset=3;
-        return p;
-    }
 }
