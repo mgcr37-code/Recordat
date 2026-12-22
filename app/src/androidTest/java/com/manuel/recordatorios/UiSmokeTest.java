@@ -155,11 +155,30 @@ public final class UiSmokeTest extends Instrumentation {
         require(store.get(item.id).done, "Done action did not persist");
         for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications())
             require(active.getId() != Scheduler.request(item.id, 1), "Done left notification visible");
-        PendingIntent snooze = PendingIntent.getBroadcast(context, Scheduler.request(item.id, 5),
+        PendingIntent snooze = PendingIntent.getBroadcast(context, Scheduler.request(item.id, Scheduler.SNOOZE_SLOT),
                 new Intent(context, AlarmReceiver.class), PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        require(snooze != null, "Snooze alarm was not scheduled");
         // AlarmManager cancellation is exercised through the same pending-intent identity.
         Scheduler.cancel(context, item.id);
         store.delete(item.id);
+
+        // Verify recurring reminders stay active when completing from a notification.
+        long recWhen = System.currentTimeMillis() + 3600000;
+        Store.Item recurring = new Store.Item(0, "Vitamina diaria", recWhen, "3", "daily", false);
+        recurring.id = store.save(recurring);
+        new AlarmReceiver().onReceive(context, new Intent().putExtra("id", recurring.id).putExtra("slot", 0));
+        SystemClock.sleep(300);
+        Store.Item advancedItem = store.get(recurring.id);
+        require(advancedItem != null && advancedItem.whenMs > recWhen, "Recurring reminder did not advance");
+        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+            if (active.getId() == Scheduler.request(recurring.id, 0)) active.getNotification().actions[1].actionIntent.send();
+        }
+        SystemClock.sleep(600);
+        Store.Item afterDone = store.get(recurring.id);
+        require(afterDone != null && !afterDone.done, "Done cancelled recurring series");
+        require(afterDone.whenMs == advancedItem.whenMs, "Done double-advanced recurring series");
+        Scheduler.cancel(context, recurring.id);
+        store.delete(recurring.id);
         store.close();
     }
 
