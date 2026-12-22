@@ -1,6 +1,11 @@
 name: Verificar interfaz Android
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/ui.yml'
   push:
     branches: [main]
     paths:
